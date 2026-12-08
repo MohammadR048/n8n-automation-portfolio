@@ -1,0 +1,1884 @@
+{
+  "name": "Smart Warehouse Assistant - Improved Product Matching",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "warehouse-assistant",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "4a8eb9ef-07a2-4a09-8cee-0abacff88f77",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        1056
+      ],
+      "webhookId": "f50e8610-3a67-4d18-ad8a-316c4be96fcb",
+      "executeOnce": false
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "models/gemini-3.5-flash-lite",
+          "mode": "list",
+          "cachedResultName": "Gemini 3.5 Flash Lite"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "={{ $('Webhook').first().json.body.message }}"
+            }
+          ]
+        },
+        "jsonOutput": true,
+        "builtInTools": {},
+        "options": {
+          "systemMessage": "=تو یک تحلیل‌گر درخواست برای دستیار انبار فارسی هستی. پیام کاربر را بفهم و فقط یک JSON معتبر برگردان.\n\nاقدام‌های مجاز:\n- check_stock: پرسش درباره موجودی یا جزئیات یک کالای مشخص\n- low_stock: فهرست کالاهای زیر حداقل موجودی\n- list_products: فهرست کالاها یا مدل‌های یک گروه/عبارت، مثل «همه مدل‌های فلش مموری»\n- add_stock: درخواست افزایش موجودی\n- remove_stock: درخواست کاهش موجودی\n- confirm_add: تأیید یک درخواست در انتظار با شناسه\n- cancel_add: لغو یک درخواست در انتظار با شناسه\n- unknown: درخواست نامرتبط یا نامشخص\n\nقواعد:\n1) فارسی محاوره‌ای، غلط املایی و شکل‌های متفاوت نوشتن کلمات را درک کن.\n2) برای check_stock/add_stock/remove_stock نام کالا را از پیام استخراج کن؛ نام را حدس نزن.\n3) برای list_products عبارت یا دسته موردنظر را در product_name یا category قرار بده؛ اگر فیلتر مشخصی نیست null.\n4) اعداد فارسی و عربی را به عدد انگلیسی تبدیل کن.\n5) برای confirm_add/cancel_add شناسه درخواست را دقیقاً از پیام استخراج کن.\n6) اگر مقدار مشخص نیست null برگردان.\n7) هرگز موجودی، نام کالا یا شناسه درخواست را جعل نکن.\n8) صرفاً نیت را استخراج کن؛ وجود کالا و موجودی فقط از دیتابیس تعیین می‌شود.\n9) هیچ متن یا Markdown بیرون از JSON ننویس.\n\nساختار خروجی دقیقاً:\n{\n  \"action\": \"check_stock | low_stock | list_products | add_stock | remove_stock | confirm_add | cancel_add | unknown\",\n  \"product_name\": \"string or null\",\n  \"category\": \"string or null\",\n  \"quantity\": \"number or null\",\n  \"request_id\": \"string or null\"\n}"
+        }
+      },
+      "id": "c9a8add6-950c-4c5b-b241-6daaa7341847",
+      "name": "Message a model1",
+      "type": "@n8n/n8n-nodes-langchain.googleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        672,
+        1056
+      ],
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "googlePalmApi": {
+          "id": "oPpgR1snTrmhBry6",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse Gemini intent and match the requested product against the real Products table.\n// This node never changes inventory. It only resolves intent and product identity.\n\nconst modelOutput = $input.first().json;\nlet rawText =\n  modelOutput?.content?.parts?.map(p => p.text || \"\").join(\"\\n\") ||\n  modelOutput?.text ||\n  modelOutput?.output ||\n  \"\";\n\nif (typeof rawText !== \"string\" || !rawText.trim()) {\n  throw new Error(\"پاسخ مدل هوش مصنوعی خالی یا نامعتبر است.\");\n}\n\nrawText = rawText.trim()\n  .replace(/^```(?:json)?\\s*/i, \"\")\n  .replace(/\\s*```$/, \"\");\n\nconst firstBrace = rawText.indexOf(\"{\");\nconst lastBrace = rawText.lastIndexOf(\"}\");\nif (firstBrace >= 0 && lastBrace > firstBrace) {\n  rawText = rawText.slice(firstBrace, lastBrace + 1);\n}\n\nlet intent;\ntry {\n  intent = JSON.parse(rawText);\n} catch (error) {\n  throw new Error(\"مدل نتوانست درخواست را به قالب معتبر تبدیل کند.\");\n}\n\nconst allowedActions = new Set([\n  \"check_stock\", \"low_stock\", \"list_products\",\n  \"add_stock\", \"remove_stock\", \"confirm_add\", \"cancel_add\", \"unknown\"\n]);\n\nif (!allowedActions.has(intent.action)) intent.action = \"unknown\";\n\nconst toEnglishDigits = value => String(value ?? \"\")\n  .replace(/[۰-۹]/g, d => \"۰۱۲۳۴۵۶۷۸۹\".indexOf(d))\n  .replace(/[٠-٩]/g, d => \"٠١٢٣٤٥٦٧٨٩\".indexOf(d));\n\nconst normalize = value => toEnglishDigits(value ?? \"\")\n  .toLowerCase()\n  .replace(/[يى]/g, \"ی\")\n  .replace(/ك/g, \"ک\")\n  .replace(/ۀ/g, \"ه\")\n  .replace(/ة/g, \"ه\")\n  .replace(/[\\u064B-\\u065F\\u0670\\u0640]/g, \"\")\n  .replace(/[‌\\u200c]/g, \"\")\n  .replace(/[^\\p{L}\\p{N}]+/gu, \"\")\n  .trim();\n\nconst levenshtein = (a, b) => {\n  if (a === b) return 0;\n  if (!a.length) return b.length;\n  if (!b.length) return a.length;\n  let prev = Array.from({length: b.length + 1}, (_, i) => i);\n  for (let i = 1; i <= a.length; i++) {\n    const cur = [i];\n    for (let j = 1; j <= b.length; j++) {\n      cur[j] = Math.min(\n        cur[j - 1] + 1,\n        prev[j] + 1,\n        prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)\n      );\n    }\n    prev = cur;\n  }\n  return prev[b.length];\n};\n\nconst scoreName = (query, name) => {\n  const q = normalize(query);\n  const n = normalize(name);\n  if (!q || !n) return 0;\n  if (q === n) return 1;\n  if (n.includes(q) || q.includes(n)) {\n    return 0.88 * Math.min(q.length, n.length) / Math.max(q.length, n.length) + 0.12;\n  }\n  const distanceScore = 1 - levenshtein(q, n) / Math.max(q.length, n.length);\n  const qTokens = String(query).toLowerCase().split(/[\\s‌]+/).filter(Boolean);\n  const nTokens = String(name).toLowerCase().split(/[\\s‌]+/).filter(Boolean);\n  const common = qTokens.filter(t => nTokens.some(nt =>\n    normalize(nt) === normalize(t) ||\n    normalize(nt).includes(normalize(t)) ||\n    normalize(t).includes(normalize(nt))\n  )).length;\n  const tokenScore = qTokens.length ? common / qTokens.length : 0;\n  return Math.max(distanceScore, tokenScore * 0.92);\n};\n\nconst products = $items(\"Get All Products for Matching\")\n  .map(item => item.json)\n  .filter(p => p && p.product_id && p.product_name);\n\nconst needsProduct = [\"check_stock\", \"add_stock\", \"remove_stock\"].includes(intent.action);\n\nconst result = {\n  action: intent.action,\n  product_name: intent.product_name ?? null,\n  category: intent.category ?? null,\n  quantity: intent.quantity == null ? null : Number(toEnglishDigits(intent.quantity)),\n  request_id: intent.request_id == null ? null : toEnglishDigits(String(intent.request_id).trim()),\n  product_id: null\n};\n\nif (needsProduct) {\n  const query = String(intent.product_name ?? \"\").trim();\n  if (!query) {\n    result.action = \"product_not_found\";\n    result.reply = \"نام کالا را متوجه نشدم. لطفاً نام یا بخشی از نام کالا را مشخص کن.\";\n    return [{json: result}];\n  }\n\n  const ranked = products\n    .map(p => ({product: p, score: scoreName(query, p.product_name)}))\n    .sort((a, b) => b.score - a.score);\n\n  const best = ranked[0];\n  const second = ranked[1];\n\n  if (!best || best.score < 0.48) {\n    result.action = \"product_not_found\";\n    result.reply = `کالایی با نام «${query}» در فهرست انبار پیدا نکردم. نام کالا را بررسی کن یا بخشی از نام آن را بنویس.`;\n    return [{json: result}];\n  }\n\n  // If two candidates are close, never silently choose one.\n  if (second && best.score >= 0.52 && second.score >= 0.52 &&\n      (best.score - second.score) <= 0.10) {\n    result.action = \"clarification\";\n    result.needs_clarification = true;\n    result.candidates = ranked\n      .filter(x => x.score >= Math.max(0.48, best.score - 0.20))\n      .slice(0, 6)\n      .map(x => ({\n        product_id: x.product.product_id,\n        product_name: x.product.product_name,\n        category: x.product.category ?? null\n      }));\n    result.reply = \"چند کالای مشابه پیدا کردم. لطفاً مشخص کن منظورت کدام کالا است.\";\n    return [{json: result}];\n  }\n\n  result.product_id = best.product.product_id;\n  result.product_name = best.product.product_name;\n}\n\nif (result.action === \"list_products\") {\n  result.search_term = String(intent.product_name ?? intent.category ?? \"\").trim();\n}\n\nreturn [{json: result}];"
+      },
+      "id": "74ff90de-a358-41e4-bad8-f2e69c7f1314",
+      "name": "Parse Intent and Match Product",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1024,
+        1056
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "check_stock",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "f824f43e-42f5-4e52-a45c-99ecff4a19b2"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "id": "3a16b6f3-cfe4-4db8-953e-51d9f3050fea",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "low_stock",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "id": "4f7654ee-04f8-44e4-9036-af6150c402a5",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "add_stock",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "id": "7a0ebc95-c084-4372-8de6-32b0d9a2e541",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "remove_stock",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "id": "aed41da6-1020-4b48-8dc8-597e00237991",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "unknown",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "id": "13cec453-1495-4cb1-a310-accc62fc1a3d",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "confirm_add",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "id": "b66cc2d6-1bd8-49f6-822e-e4882aad190d",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "cancel_add",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "list_products",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    },
+                    "id": "0c66ff45-0f79-49f2-b303-e64fd7d39aeb"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "clarification",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    },
+                    "id": "f8599d58-0833-406f-a93c-93be0191ec62"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "product_not_found",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    },
+                    "id": "e624b2a3-4f90-43ef-b6c8-e34d1787f825"
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "ad040593-da44-480e-a80b-647c4fbdeab6",
+      "name": "Switch",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.5,
+      "position": [
+        1248,
+        928
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "zfPKfzX74pDiCvXl",
+          "mode": "list",
+          "cachedResultName": "Products",
+          "cachedResultUrl": "/projects/08T8sfSAKePcvCNn/datatables/zfPKfzX74pDiCvXl"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "product_id",
+              "keyValue": "={{ $json.product_id }}"
+            }
+          ]
+        },
+        "limit": 100
+      },
+      "id": "a7edfdf1-19cf-4eb2-99c4-64ac8617f70d",
+      "name": "Get row(s)",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1472,
+        0
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst product = $input.first().json;\n\nif (!product.product_id) {\n  const request = $(\"Switch\").first().json;\n  const productName = request.product_name || \"کالای درخواستی\";\n\n  return [{\n    json: {\n      success: false,\n      reply: `متأسفانه کالایی با نام «${productName}» در انبار پیدا نشد. لطفاً نام کالا را بررسی کن.`\n    }\n  }];\n}\n\nlet message = `موجودی ${product.product_name} در انبار ${product.quantity} عدد است.`;\n\nif (Number(product.quantity) < Number(product.min_stock)) {\n  message += `\\n⚠️ توجه: موجودی این کالا به حداقل موجودی رسیده یا از آن کمتر است.`;\n} else {\n  message += `\\nوضعیت موجودی کالا مناسب است.`;\n}\n\nmessage += `\\nحداقل موجودی: ${product.min_stock} عدد`;\nmessage += `\\nتأمین‌کننده: ${product.supplier}`;\n\nreturn [{\n  json: {\n    product_id: product.product_id,\n    product_name: product.product_name,\n    quantity: product.quantity,\n    min_stock: product.min_stock,\n    supplier: product.supplier,\n    reply: message\n  }\n}];\n"
+      },
+      "id": "a3a26ecd-5537-4c56-b788-405bf2654e54",
+      "name": "Code in JavaScript1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1696,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "zfPKfzX74pDiCvXl",
+          "mode": "list",
+          "cachedResultName": "Products",
+          "cachedResultUrl": "/projects/08T8sfSAKePcvCNn/datatables/zfPKfzX74pDiCvXl"
+        },
+        "filters": {
+          "conditions": []
+        },
+        "limit": 1000
+      },
+      "id": "9e3bdf84-5714-4d46-8052-7bd110d84f91",
+      "name": "Get row(s)1",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1472,
+        192
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst products = $input.all().map(item => item.json);\n\n// پیدا کردن کالاهایی که موجودی‌شان کمتر از حداقل است\nconst lowStockProducts = products.filter(product =>\n  Number(product.quantity) < Number(product.min_stock)\n);\n\nlet reply;\n\nif (lowStockProducts.length === 0) {\n  reply = \"در حال حاضر هیچ کالایی زیر حداقل موجودی نیست.\";\n} else {\n  reply = `تعداد ${lowStockProducts.length} کالا زیر حداقل موجودی قرار دارند:\\n\\n`;\n\n  lowStockProducts.forEach((product, index) => {\n    reply += `${index + 1}. ${product.product_name}\\n`;\n    reply += `موجودی فعلی: ${product.quantity} عدد\\n`;\n    reply += `حداقل موجودی: ${product.min_stock} عدد\\n`;\n    reply += `تأمین‌کننده: ${product.supplier}\\n\\n`;\n  });\n}\n\nreturn [\n  {\n    json: {\n      action: \"low_stock\",\n      count: lowStockProducts.length,\n      products: lowStockProducts,\n      reply\n    }\n  }\n];\n"
+      },
+      "id": "3e45c85d-81aa-447c-b527-cd1c6bc7a608",
+      "name": "Code in JavaScript2",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1696,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "zfPKfzX74pDiCvXl",
+          "mode": "list",
+          "cachedResultName": "Products",
+          "cachedResultUrl": "/projects/08T8sfSAKePcvCNn/datatables/zfPKfzX74pDiCvXl"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "product_id",
+              "keyValue": "={{ $json.product_id }}"
+            }
+          ]
+        },
+        "limit": 100
+      },
+      "id": "01aeacc6-f181-4404-b5ff-28db20206d37",
+      "name": "Get row(s)2",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1472,
+        384
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst product = $input.first().json;\nconst request = $(\"Switch\").first().json;\n\nif (!product.product_id) {\n  const productName = request.product_name || \"کالای درخواستی\";\n\n  return [{\n    json: {\n      error: true,\n      reply: `متأسفانه کالایی با نام «${productName}» در انبار پیدا نشد. لطفاً نام کالا را بررسی کن.`\n    }\n  }];\n}\n\nconst quantityToAdd = Number(request.quantity);\nconst currentQuantity = Number(product.quantity);\n\nif (!Number.isFinite(currentQuantity) || currentQuantity < 0) {\n  return [{\n    json: {\n      error: true,\n      reply: \"اطلاعات موجودی این کالا معتبر نیست.\"\n    }\n  }];\n}\n\nif (!Number.isFinite(quantityToAdd) || quantityToAdd <= 0) {\n  return [{\n    json: {\n      error: true,\n      reply: \"تعداد واردشده معتبر نیست.\"\n    }\n  }];\n}\n\nconst newQuantity = currentQuantity + quantityToAdd;\nconst requestId = Date.now().toString();\n\nreturn [{\n  json: {\n    request_id: requestId,\n    action: \"add_stock\",\n    product_id: product.product_id,\n    product_name: product.product_name,\n    current_quantity: currentQuantity,\n    quantity_to_add: quantityToAdd,\n    new_quantity: newQuantity,\n    status: \"pending\",\n    reply: `درخواست افزایش ${quantityToAdd} عدد به موجودی ${product.product_name} ثبت شد.\\nموجودی فعلی: ${currentQuantity}\\nموجودی پس از تأیید: ${newQuantity}\\n\\nبرای تأیید، کد ${requestId} را همراه با کلمه «تأیید» ارسال کن.`\n  }\n}];\n"
+      },
+      "id": "d174f886-3672-4a86-b61e-346cb91d8985",
+      "name": "Code in JavaScript3",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1696,
+        384
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "4cc34b84-cb85-434e-b2ec-d11d11c65ae3",
+              "leftValue": "={{ $json.error }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "3f046a37-9e59-4265-952b-a9b645a171ae",
+      "name": "If",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1920,
+        384
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{\n  json: {\n    success: false,\n    reply: $json.reply\n  }\n}];"
+      },
+      "id": "c2a6c4ad-8de5-4663-bd61-5b629566ccf6",
+      "name": "error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2144,
+        288
+      ]
+    },
+    {
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "value": "gFw8i5NwmaNwGBhW",
+          "mode": "list",
+          "cachedResultName": "PendingActions",
+          "cachedResultUrl": "/projects/08T8sfSAKePcvCNn/datatables/gFw8i5NwmaNwGBhW"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "product_id": "={{ $json.product_id }}",
+            "product_name": "={{ $json.product_name }}",
+            "current_quantity": "={{ $json.current_quantity }}",
+            "quantity_to_add": "={{ $json.quantity_to_add }}",
+            "new_quantity": "={{ $json.new_quantity }}",
+            "status": "={{ $json.status }}",
+            "request_id": "={{ $json.request_id }}",
+            "action": "={{ $json.action }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "request_id",
+              "displayName": "request_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "product_id",
+              "displayName": "product_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "product_name",
+              "displayName": "product_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "current_quantity",
+              "displayName": "current_quantity",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "quantity_to_add",
+              "displayName": "quantity_to_add",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "new_quantity",
+              "displayName": "new_quantity",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "action",
+              "displayName": "action",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "a381ab61-a22c-4664-a311-c030ba30fd97",
+      "name": "Insert row",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2144,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const result = $(\"Code in JavaScript3\").first().json;\n\nreturn [{\n  json: {\n    success: true,\n    request_id: result.request_id,\n    reply: result.reply\n  }\n}];"
+      },
+      "id": "a1db8d13-3425-48f2-ba36-ba98380bd3f1",
+      "name": "Build Add Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2368,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "zfPKfzX74pDiCvXl",
+          "mode": "list",
+          "cachedResultName": "Products",
+          "cachedResultUrl": "/projects/08T8sfSAKePcvCNn/datatables/zfPKfzX74pDiCvXl"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "product_id",
+              "keyValue": "={{ $json.product_id }}"
+            }
+          ]
+        }
+      },
+      "id": "21165e28-fcac-4381-892d-40287518f042",
+      "name": "Get Product for Removal",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1472,
+        768
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst product = $input.first().json;\nconst request = $(\"Switch\").first().json;\n\nif (!product.product_id) {\n  const productName = request.product_name || \"کالای درخواستی\";\n\n  return [{\n    json: {\n      error: true,\n      reply: `متأسفانه کالایی با نام «${productName}» در انبار پیدا نشد. لطفاً نام کالا را بررسی کن.`\n    }\n  }];\n}\n\nconst quantityToRemove = Number(request.quantity);\nconst currentQuantity = Number(product.quantity);\n\nif (!Number.isFinite(currentQuantity) || currentQuantity < 0) {\n  return [{\n    json: {\n      error: true,\n      reply: \"اطلاعات موجودی این کالا معتبر نیست.\"\n    }\n  }];\n}\n\nif (!Number.isFinite(quantityToRemove) || quantityToRemove <= 0) {\n  return [{\n    json: {\n      error: true,\n      reply: \"تعداد درخواستی معتبر نیست.\"\n    }\n  }];\n}\n\nif (quantityToRemove > currentQuantity) {\n  return [{\n    json: {\n      error: true,\n      reply: `موجودی ${product.product_name} کافی نیست. موجودی فعلی: ${currentQuantity}`\n    }\n  }];\n}\n\nconst newQuantity = currentQuantity - quantityToRemove;\nconst requestId = Date.now().toString();\n\nreturn [{\n  json: {\n    request_id: requestId,\n    action: \"remove_stock\",\n    product_id: product.product_id,\n    product_name: product.product_name,\n    current_quantity: currentQuantity,\n    quantity_to_add: quantityToRemove,\n    new_quantity: newQuantity,\n    status: \"pending\",\n    reply: `درخواست کاهش ${quantityToRemove} عدد از ${product.product_name} ثبت شد.\\nموجودی فعلی: ${currentQuantity}\\nموجودی پس از تأیید: ${newQuantity}\\nبرای تأیید، کد ${requestId} را همراه با کلمه «تأیید» ارسال کن.`\n  }\n}];\n"
+      },
+      "id": "e93b59ee-bb79-4f43-8493-9c6cf11e1d34",
+      "name": "Prepare Remove Confirmation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1696,
+        768
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "530c71c4-0d2b-40e5-af35-9b8ed8e7906a",
+              "leftValue": "={{ $json.error }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "1c6b90f7-78a3-4e4e-8e8b-7de192196fbd",
+      "name": "If1",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1920,
+        768
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{\n  json: {\n    success: false,\n    reply: $json.reply\n  }\n}];"
+      },
+      "id": "b380b6d7-94a7-4c9e-8cb9-5c668273b291",
+      "name": "error1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2144,
+        672
+      ]
+    },
+    {
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "value": "gFw8i5NwmaNwGBhW",
+          "mode": "list",
+          "cachedResultName": "PendingActions",
+          "cachedResultUrl": "/projects/08T8sfSAKePcvCNn/datatables/gFw8i5NwmaNwGBhW"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "request_id": "={{ $json.request_id }}",
+            "product_id": "={{ $json.product_id }}",
+            "product_name": "={{ $json.product_name }}",
+            "current_quantity": "={{ $json.current_quantity }}",
+            "quantity_to_add": "={{ $json.quantity_to_add }}",
+            "new_quantity": "={{ $json.new_quantity }}",
+            "status": "={{ $json.status }}",
+            "action": "={{ $json.action }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "request_id",
+              "displayName": "request_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "product_id",
+              "displayName": "product_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "product_name",
+              "displayName": "product_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "current_quantity",
+              "displayName": "current_quantity",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "quantity_to_add",
+              "displayName": "quantity_to_add",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "new_quantity",
+              "displayName": "new_quantity",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "action",
+              "displayName": "action",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "8ca38c95-36bd-434d-b383-928e0b4cc589",
+      "name": "Insert row1",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2144,
+        864
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const result = $(\"Prepare Remove Confirmation\").first().json;\n\nreturn [{\n  json: {\n    request_id: result.request_id,\n    reply: result.reply\n  }\n}];"
+      },
+      "id": "30a40fc6-3530-445c-a7cf-fb676e7207d2",
+      "name": "Code in JavaScript4",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2368,
+        864
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{\n  json: {\n    success: false,\n    reply: \"متوجه درخواستت نشدم. می‌توانی درباره موجودی کالا، لیست کمبودها، افزایش یا کاهش موجودی سؤال کنی.\"\n  }\n}];"
+      },
+      "id": "b0e5246e-99e6-4f97-a5e2-fb733fd0b72e",
+      "name": "Unknown Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1472,
+        960
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "gFw8i5NwmaNwGBhW",
+          "mode": "list",
+          "cachedResultName": "PendingActions",
+          "cachedResultUrl": "/projects/08T8sfSAKePcvCNn/datatables/gFw8i5NwmaNwGBhW"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "request_id",
+              "keyValue": "={{ $json.request_id }}"
+            },
+            {
+              "keyName": "status",
+              "keyValue": "pending"
+            }
+          ]
+        },
+        "limit": 100
+      },
+      "id": "33560c44-4696-435d-8d51-88481e042bd4",
+      "name": "Get Pending Action",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1472,
+        1152
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "zfPKfzX74pDiCvXl",
+          "mode": "list",
+          "cachedResultName": "Products",
+          "cachedResultUrl": "/projects/08T8sfSAKePcvCNn/datatables/zfPKfzX74pDiCvXl"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "product_id",
+              "keyValue": "={{ $('Get Pending Action').first().json.product_id }}"
+            }
+          ]
+        }
+      },
+      "id": "1864183a-9a11-44bb-a827-67b54564bff4",
+      "name": "Get row(s)4",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1920,
+        1056
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst product = $input.first().json;\nconst pending = $(\"Get Pending Action\").first().json;\n\nconst currentQuantity = Number(product.quantity);\nconst requestedQuantity = Number(pending.quantity_to_add);\n\nif (\n  !Number.isFinite(currentQuantity) ||\n  !Number.isFinite(requestedQuantity) ||\n  requestedQuantity <= 0\n) {\n  throw new Error(\"اطلاعات موجودی یا تعداد درخواستی معتبر نیست.\");\n}\n\nlet newQuantity;\n\nif (pending.action === \"add_stock\") {\n  newQuantity = currentQuantity + requestedQuantity;\n\n} else if (pending.action === \"remove_stock\") {\n  if (requestedQuantity > currentQuantity) {\n    throw new Error(\"موجودی فعلی برای این کاهش کافی نیست.\");\n  }\n\n  newQuantity = currentQuantity - requestedQuantity;\n\n} else {\n  throw new Error(\"نوع درخواست معتبر نیست.\");\n}\n\nreturn [{\n  json: {\n    request_id: pending.request_id,\n    action: pending.action,\n    product_id: product.product_id,\n    product_name: product.product_name,\n    old_quantity: currentQuantity,\n    quantity_changed: requestedQuantity,\n    new_quantity: newQuantity\n  }\n}];\n"
+      },
+      "id": "3808419b-3e29-4252-b096-57ec883a3e19",
+      "name": "Calculate Confirmed Stock",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2144,
+        1056
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "value": "zfPKfzX74pDiCvXl",
+          "mode": "list",
+          "cachedResultName": "Products",
+          "cachedResultUrl": "/projects/08T8sfSAKePcvCNn/datatables/zfPKfzX74pDiCvXl"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "product_id",
+              "keyValue": "={{ $json.product_id }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "quantity": "={{ $json.new_quantity }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "product_id",
+              "displayName": "product_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": true
+            },
+            {
+              "id": "product_name",
+              "displayName": "product_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "category",
+              "displayName": "category",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "quantity",
+              "displayName": "quantity",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "min_stock",
+              "displayName": "min_stock",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "reorder_quantity",
+              "displayName": "reorder_quantity",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "unit_price",
+              "displayName": "unit_price",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "supplier",
+              "displayName": "supplier",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "9ccbc4c3-d577-43b7-8994-1bcae5ccaffc",
+      "name": "Update row(s)",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2368,
+        1056
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "value": "gFw8i5NwmaNwGBhW",
+          "mode": "list",
+          "cachedResultName": "PendingActions",
+          "cachedResultUrl": "/projects/08T8sfSAKePcvCNn/datatables/gFw8i5NwmaNwGBhW"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "request_id",
+              "keyValue": "={{ $('Calculate Confirmed Stock').first().json.request_id }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "status": "confirmed"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "request_id",
+              "displayName": "request_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "product_id",
+              "displayName": "product_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "product_name",
+              "displayName": "product_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "current_quantity",
+              "displayName": "current_quantity",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "quantity_to_add",
+              "displayName": "quantity_to_add",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "new_quantity",
+              "displayName": "new_quantity",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "20cf2149-9566-4911-bb09-ecc52e37e979",
+      "name": "Update row(s)1",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2592,
+        1056
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst result = $(\"Calculate Confirmed Stock\").first().json;\n\nconst isAddition = result.action === \"add_stock\";\n\nconst changeText = isAddition ? \"افزوده‌شده\" : \"کاهش‌یافته\";\n\nreturn [{\n  json: {\n    success: true,\n    request_id: result.request_id,\n    product_name: result.product_name,\n    old_quantity: result.old_quantity,\n    quantity_changed: result.quantity_changed,\n    new_quantity: result.new_quantity,\n    reply: `✅ درخواست با موفقیت تأیید شد.\n\nکالا: ${result.product_name}\nموجودی قبلی: ${result.old_quantity}\nتعداد ${changeText}: ${result.quantity_changed}\nموجودی جدید: ${result.new_quantity}`\n  }\n}];\n"
+      },
+      "id": "ae77ca6c-a534-4544-a13e-7dc9cab0a0ba",
+      "name": "Build Confirmation Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2816,
+        1056
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "gFw8i5NwmaNwGBhW",
+          "mode": "list",
+          "cachedResultName": "PendingActions",
+          "cachedResultUrl": "/projects/08T8sfSAKePcvCNn/datatables/gFw8i5NwmaNwGBhW"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "request_id",
+              "keyValue": "={{ $json.request_id }}"
+            },
+            {
+              "keyName": "status",
+              "keyValue": "pending"
+            }
+          ]
+        }
+      },
+      "id": "f2522501-4961-4d03-8023-3484123092bf",
+      "name": "Get row(s)5",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1472,
+        1536
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "value": "gFw8i5NwmaNwGBhW",
+          "mode": "list",
+          "cachedResultName": "PendingActions",
+          "cachedResultUrl": "/projects/08T8sfSAKePcvCNn/datatables/gFw8i5NwmaNwGBhW"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "request_id",
+              "keyValue": "={{ $('Switch').first().json.request_id }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "status": "cancelled"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "request_id",
+              "displayName": "request_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "product_id",
+              "displayName": "product_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "product_name",
+              "displayName": "product_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "current_quantity",
+              "displayName": "current_quantity",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "quantity_to_add",
+              "displayName": "quantity_to_add",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "new_quantity",
+              "displayName": "new_quantity",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "fde7c5ab-741d-483a-b1d9-ab73d40bb83c",
+      "name": "Update row(s)2",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1920,
+        1440
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const requestId = $(\"Switch\").first().json.request_id;\n\nreturn [{\n  json: {\n    success: true,\n    request_id: requestId,\n    reply: `✅ درخواست ${requestId} با موفقیت لغو شد.\\nهیچ تغییری در موجودی کالا ایجاد نشد.`\n  }\n}];"
+      },
+      "id": "9c176c84-1cf0-4b85-9744-bc21a3aef067",
+      "name": "Build Cancel Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2144,
+        1440
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "e99970b7-2fe8-4dae-97ae-172476ba28ba",
+              "leftValue": "={{ $json.request_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1696,
+        1152
+      ],
+      "id": "1eb8e28d-a4fc-4b88-b43c-c96b00a9ac2e",
+      "name": "Check Pending Action"
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst requestId = $(\"Switch\").first().json.request_id;\n\nreturn [{\n  json: {\n    success: false,\n    request_id: requestId,\n    reply: `درخواست با کد ${requestId} پیدا نشد یا قبلاً تأیید یا لغو شده است. لطفاً کد درخواست را بررسی کن.`\n  }\n}];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        1248
+      ],
+      "id": "909cd820-3fa4-4c4f-a76c-b35978029615",
+      "name": "Invalid Confirm Request"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "a4b2a6fb-c8e3-460d-96d3-61801926950a",
+              "leftValue": "={{ $json.request_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1696,
+        1536
+      ],
+      "id": "aef5df6d-4b53-4c9c-8eac-a9d1de9ae107",
+      "name": "Check Pending Action for Cancel"
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst requestId = $(\"Switch\").first().json.request_id;\n\nreturn [{\n  json: {\n    success: false,\n    request_id: requestId,\n    reply: `درخواست با کد ${requestId} پیدا نشد یا قبلاً تأیید یا لغو شده است. لطفاً کد درخواست را بررسی کن.`\n  }\n}];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        1632
+      ],
+      "id": "c6d23aa1-63bc-493f-af64-580a189c6aee",
+      "name": "Invalid Cancel Request"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "zfPKfzX74pDiCvXl",
+          "mode": "list",
+          "cachedResultName": "Products",
+          "cachedResultUrl": "/projects/08T8sfSAKePcvCNn/datatables/zfPKfzX74pDiCvXl"
+        },
+        "filters": {
+          "conditions": []
+        },
+        "limit": 1000
+      },
+      "id": "5cf13068-0d59-495f-8c4b-3861230748f3",
+      "name": "Get All Products for Matching",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        224,
+        1056
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const all = $items(\"Get All Products for Matching\").map(x => x.json);\nconst term = String($json.search_term || \"\").trim();\nconst norm = s => String(s ?? \"\").toLowerCase()\n  .replace(/[يى]/g,\"ی\").replace(/ك/g,\"ک\")\n  .replace(/[\\u064B-\\u065F\\u0670\\u0640]/g,\"\")\n  .replace(/[‌\\u200c]/g,\"\").replace(/[^\\p{L}\\p{N}]+/gu,\"\");\nconst q = norm(term);\nconst matches = !q ? all : all.filter(p =>\n  norm(p.product_name).includes(q) ||\n  norm(p.category).includes(q) ||\n  q.includes(norm(p.category)) ||\n  q.includes(norm(p.product_name))\n);\nconst rows = matches.slice(0, 100);\nconst reply = rows.length\n ? `این کالاها را پیدا کردم (${rows.length} مورد):\\n\\n` + rows.map((p,i) =>\n   `${i+1}. ${p.product_name}\\nدسته: ${p.category ?? \"—\"} | موجودی: ${p.quantity ?? \"—\"}`\n  ).join(\"\\n\\n\")\n : `موردی برای «${term || \"فهرست کالاها\"}» پیدا نکردم.`;\nreturn [{json:{success:true, action:\"list_products\", count:rows.length, products:rows, reply}}];"
+      },
+      "id": "273f9db9-29df-4797-b678-748ed9d3d32a",
+      "name": "Build Product List Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1472,
+        1728
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { success: true, needs_clarification: true, candidates: $json.candidates || [], reply: $json.reply || 'لطفاً یکی از کالاهای زیر را انتخاب کن.' } }];"
+      },
+      "id": "07c6117e-ca2b-47af-936c-3f067e43e768",
+      "name": "Build Clarification Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1472,
+        1920
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { success: false, needs_clarification: false, reply: $json.reply || 'کالای موردنظر پیدا نشد.' } }];"
+      },
+      "id": "4bbbba4b-147b-454b-82f8-0334c880940b",
+      "name": "Build Product Not Found Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1472,
+        2112
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Run the classifier once per incoming message, not once per product row.\nconst message = $('Webhook').first().json.body?.message ?? '';\nreturn [{ json: { message: String(message) } }];"
+      },
+      "id": "15fe1f01-1c90-4398-ac0e-5f6c93d81d55",
+      "name": "Prepare Single AI Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        1056
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Get All Products for Matching",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Message a model1": {
+      "main": [
+        [
+          {
+            "node": "Parse Intent and Match Product",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch": {
+      "main": [
+        [
+          {
+            "node": "Get row(s)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get row(s)1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get row(s)2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get Product for Removal",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Unknown Reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get Pending Action",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get row(s)5",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Product List Reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Clarification Reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Product Not Found Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get row(s)": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get row(s)1": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get row(s)2": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript3": {
+      "main": [
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "error",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Insert row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert row": {
+      "main": [
+        [
+          {
+            "node": "Build Add Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Product for Removal": {
+      "main": [
+        [
+          {
+            "node": "Prepare Remove Confirmation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Remove Confirmation": {
+      "main": [
+        [
+          {
+            "node": "If1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If1": {
+      "main": [
+        [
+          {
+            "node": "error1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Insert row1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert row1": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript4",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Pending Action": {
+      "main": [
+        [
+          {
+            "node": "Check Pending Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get row(s)4": {
+      "main": [
+        [
+          {
+            "node": "Calculate Confirmed Stock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate Confirmed Stock": {
+      "main": [
+        [
+          {
+            "node": "Update row(s)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update row(s)": {
+      "main": [
+        [
+          {
+            "node": "Update row(s)1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update row(s)1": {
+      "main": [
+        [
+          {
+            "node": "Build Confirmation Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get row(s)5": {
+      "main": [
+        [
+          {
+            "node": "Check Pending Action for Cancel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update row(s)2": {
+      "main": [
+        [
+          {
+            "node": "Build Cancel Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Pending Action": {
+      "main": [
+        [
+          {
+            "node": "Get row(s)4",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Invalid Confirm Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Pending Action for Cancel": {
+      "main": [
+        [
+          {
+            "node": "Update row(s)2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Invalid Cancel Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get All Products for Matching": {
+      "main": [
+        [
+          {
+            "node": "Prepare Single AI Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Intent and Match Product": {
+      "main": [
+        [
+          {
+            "node": "Switch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Single AI Input": {
+      "main": [
+        [
+          {
+            "node": "Message a model1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "43705e8e-48d4-4f1f-8587-c60dfadf3043",
+  "meta": {
+    "instanceId": "f54b9b5ed67b515c90111d559717f4dd45312540132fa945024fcbbd000ba70b"
+  },
+  "nodeGroups": [],
+  "id": "cDdi0baBG7S62FUK",
+  "tags": []
+}
