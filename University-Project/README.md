@@ -1,1 +1,1 @@
-![Workflow Screenshot](workflow-screenshot.webp)
+![Workflow Screenshot](workflow-screenshot.png)
